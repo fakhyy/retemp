@@ -1,5 +1,7 @@
-import type { EmailComponent, TemplateDefinition, TemplateMap } from "./types";
+import type { ComponentMap, Templates } from './types'
 
-export function defineTemplates<T extends TemplateMap>(templates: T): T {
-  return templates;
+export function defineTemplates<TComponents extends ComponentMap>(
+  templates: Templates<TComponents>,
+): Templates<TComponents> {
+  return templates
 }
