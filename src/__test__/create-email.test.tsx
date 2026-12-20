@@ -1,249 +1,297 @@
-import { test, expect, mock } from "bun:test";
-import { isValidElement, type ComponentProps } from "react";
-import { createEmail, defineTemplates } from "../index";
+import { beforeEach, expect, mock, test } from 'bun:test'
+import { isValidElement } from 'react'
+import type {
+  CreateEmailOptions as ResendPayload,
+  CreateEmailRequestOptions,
+  CreateEmailResponse,
+} from 'resend'
+import {
+  createEmail,
+  defineTemplates,
+  EmailSendError,
+  UnknownTemplateError,
+} from '../index'
 
 function Greeting({ name }: { name: string }) {
-  return <div>Hello {name}</div>;
+  return <p>Hello {name}</p>
 }
 
-function Empty(_props: Record<string, never>) {
-  return null;
+function Empty() {
+  return <p>Nothing to see</p>
 }
 
-const mockSend = mock(() => Promise.resolve({ id: "email_123" }));
-const mockProvider = {
-  emails: { send: mockSend },
-};
+const ok: CreateEmailResponse = {
+  data: { id: 'email_123' },
+  error: null,
+  headers: null,
+}
 
-test("defineTemplates returns the same object", () => {
-  const templates = {
-    welcome: { component: Greeting, subject: "Welcome" },
-  };
+const failed: CreateEmailResponse = {
+  data: null,
+  error: { name: 'validation_error', message: 'Invalid `to`', statusCode: 422 },
+  headers: null,
+}
 
-  expect(defineTemplates(templates)).toBe(templates);
-});
+const mockSend = mock(
+  async (
+    _payload: ResendPayload,
+    _options?: CreateEmailRequestOptions,
+  ): Promise<CreateEmailResponse> => ok,
+)
 
-test("createEmail returns an object with a send method", () => {
+const provider = { emails: { send: mockSend } }
+
+const templates = defineTemplates({
+  greeting: {
+    component: Greeting,
+    subject: (props) => `Hello, ${props.name}!`,
+  },
+  empty: { component: Empty, subject: 'Static Subject' },
+})
+
+function lastCall() {
+  const call = mockSend.mock.calls.at(-1)
+  if (!call) {
+    throw new Error('provider.emails.send was not called')
+  }
+  return call
+}
+
+beforeEach(() => {
+  mockSend.mockClear()
+  mockSend.mockImplementation(async () => ok)
+})
+
+test('defineTemplates returns the same object', () => {
+  expect(defineTemplates(templates)).toBe(templates)
+})
+
+test('send uses defaults.from', async () => {
   const email = createEmail({
-    provider: mockProvider,
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Test" },
-    }),
-  });
+    provider,
+    defaults: { from: 'Default <default@test.com>' },
+    templates,
+  })
 
-  expect(email).toHaveProperty("send");
-  expect(typeof email.send).toBe("function");
-});
+  await email.send('empty', { to: 'user@test.com' })
 
-test("send uses defaults.from", async () => {
-  mockSend.mockClear();
+  expect(mockSend).toHaveBeenCalledTimes(1)
+  expect(lastCall()[0].from).toBe('Default <default@test.com>')
+})
 
+test('send uses per-call from over defaults.from', async () => {
   const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Default <default@test.com>" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
+    provider,
+    defaults: { from: 'Default <default@test.com>' },
+    templates,
+  })
 
-  await email.send("test", { to: "user@test.com", props: {} });
+  await email.send('empty', {
+    to: 'user@test.com',
+    from: 'Override <override@test.com>',
+  })
 
-  expect(mockSend).toHaveBeenCalledTimes(1);
-  expect(mockSend.mock.calls[0][0].from).toBe("Default <default@test.com>");
-});
+  expect(lastCall()[0].from).toBe('Override <override@test.com>')
+})
 
-test("send uses per-call from over defaults.from", async () => {
-  mockSend.mockClear();
+test('send throws when no from is configured, without calling provider', async () => {
+  const email = createEmail({ provider, templates })
 
+  await expect(email.send('empty', { to: 'user@test.com' })).rejects.toThrow(
+    'No `from` address configured',
+  )
+  expect(mockSend).not.toHaveBeenCalled()
+})
+
+test('send uses static subject', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: 'user@test.com' })
+
+  expect(lastCall()[0].subject).toBe('Static Subject')
+})
+
+test('send uses dynamic subject function', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('greeting', { to: 'user@test.com', props: { name: 'Alice' } })
+
+  expect(lastCall()[0].subject).toBe('Hello, Alice!')
+})
+
+test('send uses per-call subject over template subject', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: 'user@test.com', subject: 'Override Subject' })
+
+  expect(lastCall()[0].subject).toBe('Override Subject')
+})
+
+test('send resolves replyTo from defaults, including arrays', async () => {
   const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Default <default@test.com>" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
+    provider,
+    defaults: { from: 'a@test.com', replyTo: ['r1@test.com', 'r2@test.com'] },
+    templates,
+  })
 
-  await email.send("test", {
-    to: "user@test.com",
-    from: "Override <override@test.com>",
-    props: {},
-  });
+  await email.send('empty', { to: 'user@test.com' })
 
-  expect(mockSend.mock.calls[0][0].from).toBe(
-    "Override <override@test.com>",
-  );
-});
+  expect(lastCall()[0].replyTo).toEqual(['r1@test.com', 'r2@test.com'])
+})
 
-test("send throws when no from is configured", async () => {
+test('send resolves replyTo from per-call option', async () => {
   const email = createEmail({
-    provider: mockProvider,
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
+    provider,
+    defaults: { from: 'a@test.com', replyTo: 'default@test.com' },
+    templates,
+  })
 
-  await expect(
-    email.send("test", { to: "user@test.com", props: {} }),
-  ).rejects.toThrow(
-    "No `from` address configured",
-  );
-});
+  await email.send('empty', { to: 'user@test.com', replyTo: 'override@test.com' })
 
-test("send uses static subject from template definition", async () => {
-  mockSend.mockClear();
+  expect(lastCall()[0].replyTo).toBe('override@test.com')
+})
 
+test('send supports multiple recipients', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: ['alice@test.com', 'bob@test.com'] })
+
+  expect(lastCall()[0].to).toEqual(['alice@test.com', 'bob@test.com'])
+})
+
+test('send passes a React element with the given props', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('greeting', { to: 'user@test.com', props: { name: 'Alice' } })
+
+  const element = lastCall()[0].react
+  expect(isValidElement(element)).toBe(true)
+  expect(isValidElement(element) && element.props).toEqual({ name: 'Alice' })
+})
+
+test('send allows omitting props for components without props', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: 'user@test.com' })
+
+  const element = lastCall()[0].react
+  expect(isValidElement(element) && element.props).toEqual({})
+})
+
+test('send forwards Resend passthrough options', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', {
+    to: 'user@test.com',
+    cc: 'cc@test.com',
+    bcc: ['bcc@test.com'],
+    headers: { 'X-Entity-Ref-ID': '123' },
+    tags: [{ name: 'category', value: 'welcome' }],
+    attachments: [{ filename: 'a.txt', content: 'hello' }],
+    scheduledAt: '2027-01-01T00:00:00.000Z',
+    text: 'plain text body',
+  })
+
+  expect(lastCall()[0]).toMatchObject({
+    cc: 'cc@test.com',
+    bcc: ['bcc@test.com'],
+    headers: { 'X-Entity-Ref-ID': '123' },
+    tags: [{ name: 'category', value: 'welcome' }],
+    attachments: [{ filename: 'a.txt', content: 'hello' }],
+    scheduledAt: '2027-01-01T00:00:00.000Z',
+    text: 'plain text body',
+  })
+})
+
+test('send passes idempotencyKey as a request option, not in the payload', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: 'user@test.com', idempotencyKey: 'welcome/42' })
+
+  expect(lastCall()[1]).toEqual({ idempotencyKey: 'welcome/42' })
+  expect(lastCall()[0]).not.toHaveProperty('idempotencyKey')
+})
+
+test('send omits request options when no idempotencyKey is given', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  await email.send('empty', { to: 'user@test.com' })
+
+  expect(lastCall()[1]).toBeUndefined()
+})
+
+test('send returns the full provider response by default, even on error', async () => {
+  mockSend.mockImplementation(async () => failed)
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+
+  const result = await email.send('empty', { to: 'user@test.com' })
+
+  expect(result).toEqual(failed)
+})
+
+test('send with throwOnError returns data on success', async () => {
   const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Static Subject" },
-    }),
-  });
+    provider,
+    defaults: { from: 'a@test.com' },
+    templates,
+    throwOnError: true,
+  })
 
-  await email.send("test", { to: "user@test.com", props: {} });
+  const result = await email.send('empty', { to: 'user@test.com' })
 
-  expect(mockSend.mock.calls[0][0].subject).toBe("Static Subject");
-});
+  expect(result).toEqual({ id: 'email_123' })
+})
 
-test("send uses dynamic subject function", async () => {
-  mockSend.mockClear();
-
+test('send with throwOnError throws EmailSendError on provider error', async () => {
+  mockSend.mockImplementation(async () => failed)
   const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>" },
-    templates: defineTemplates({
-      greeting: {
-        component: Greeting,
-        subject: (props) => `Hello, ${props.name}!`,
-      },
-    }),
-  });
+    provider,
+    defaults: { from: 'a@test.com' },
+    templates,
+    throwOnError: true,
+  })
 
-  await email.send("greeting", {
-    to: "user@test.com",
-    props: { name: "Alice" },
-  });
+  const error = await email
+    .send('empty', { to: 'user@test.com' })
+    .catch((e: unknown) => e)
 
-  expect(mockSend.mock.calls[0][0].subject).toBe("Hello, Alice!");
-});
+  expect(error).toBeInstanceOf(EmailSendError)
+  expect(error).toMatchObject({
+    template: 'empty',
+    error: { name: 'validation_error', statusCode: 422 },
+  })
+})
 
-test("send uses per-call subject over template subject", async () => {
-  mockSend.mockClear();
+test('send throws UnknownTemplateError for unknown and inherited keys', async () => {
+  const email = createEmail({ provider, defaults: { from: 'a@test.com' }, templates })
+  const untyped = email.send as (template: string, options: object) => Promise<unknown>
 
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Template Subject" },
-    }),
-  });
+  for (const name of ['missing', 'toString', '__proto__']) {
+    await expect(untyped(name, { to: 'user@test.com' })).rejects.toBeInstanceOf(
+      UnknownTemplateError,
+    )
+  }
+  expect(mockSend).not.toHaveBeenCalled()
+})
 
-  await email.send("test", {
-    to: "user@test.com",
-    subject: "Override Subject",
-    props: {},
-  });
+test('render returns subject, html and text without sending', async () => {
+  const email = createEmail({ provider, templates })
 
-  expect(mockSend.mock.calls[0][0].subject).toBe("Override Subject");
-});
+  const rendered = await email.render('greeting', { props: { name: 'Alice' } })
 
-test("send resolves replyTo from defaults", async () => {
-  mockSend.mockClear();
+  expect(rendered.subject).toBe('Hello, Alice!')
+  expect(rendered.html).toContain('<!DOCTYPE html')
+  expect(rendered.html).toContain('Alice')
+  expect(rendered.text).toContain('Hello Alice')
+  expect(rendered.text).not.toContain('<')
+  expect(mockSend).not.toHaveBeenCalled()
+})
 
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>", replyTo: "reply@test.com" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
+test('render works without options for components without props', async () => {
+  const email = createEmail({ provider, templates })
 
-  await email.send("test", { to: "user@test.com", props: {} });
+  const rendered = await email.render('empty')
 
-  expect(mockSend.mock.calls[0][0].replyTo).toBe("reply@test.com");
-});
-
-test("send resolves replyTo from per-call option", async () => {
-  mockSend.mockClear();
-
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>", replyTo: "default@test.com" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
-
-  await email.send("test", {
-    to: "user@test.com",
-    replyTo: "override@test.com",
-    props: {},
-  });
-
-  expect(mockSend.mock.calls[0][0].replyTo).toBe("override@test.com");
-});
-
-test("send passes to, from, subject, replyTo to provider", async () => {
-  mockSend.mockClear();
-
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Default <default@test.com>", replyTo: "reply@test.com" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Subject" },
-    }),
-  });
-
-  await email.send("test", { to: "user@test.com", props: {} });
-
-  expect(mockSend.mock.calls[0][0].to).toBe("user@test.com");
-  expect(mockSend.mock.calls[0][0].from).toBe("Default <default@test.com>");
-  expect(mockSend.mock.calls[0][0].subject).toBe("Subject");
-  expect(mockSend.mock.calls[0][0].replyTo).toBe("reply@test.com");
-});
-
-test("send supports multiple recipients", async () => {
-  mockSend.mockClear();
-
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>" },
-    templates: defineTemplates({
-      test: { component: Empty, subject: "Hello" },
-    }),
-  });
-
-  await email.send("test", {
-    to: ["alice@test.com", "bob@test.com"],
-    props: {},
-  });
-
-  expect(mockSend.mock.calls[0][0].to).toEqual([
-    "alice@test.com",
-    "bob@test.com",
-  ]);
-});
-
-test("send passes a valid React element in the react field", async () => {
-  mockSend.mockClear();
-
-  const email = createEmail({
-    provider: mockProvider,
-    defaults: { from: "Test <test@test.com>" },
-    templates: defineTemplates({
-      greeting: {
-        component: Greeting,
-        subject: "Hello",
-      },
-    }),
-  });
-
-  await email.send("greeting", {
-    to: "user@test.com",
-    props: { name: "Alice" },
-  });
-
-  const reactField = mockSend.mock.calls[0][0].react;
-  expect(isValidElement(reactField)).toBe(true);
-  expect(reactField.props).toEqual({ name: "Alice" });
-});
+  expect(rendered.subject).toBe('Static Subject')
+  expect(rendered.text).toContain('Nothing to see')
+})

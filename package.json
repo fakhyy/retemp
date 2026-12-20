@@ -9,14 +9,20 @@
     ".": {
       "types": "./dist/index.d.mts",
       "import": "./dist/index.mjs"
-    }
+    },
+    "./package.json": "./package.json"
   },
   "files": [
     "dist"
   ],
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "build": "tsdown",
     "dev": "tsdown --watch",
+    "test": "bun test",
+    "typecheck": "tsc --noEmit",
     "changeset": "changeset",
     "version": "changeset version",
     "release": "changeset publish"
@@ -31,11 +37,12 @@
     "@types/react-dom": "^19",
     "react": "^18 || ^19",
     "react-dom": "^18 || ^19",
+    "resend": "^6.17.1",
     "tsdown": "^0.22.3",
     "typescript": "^5.9.2"
   },
   "peerDependencies": {
-    "resend": "^6",
+    "resend": "^6.17.1",
     "react": "^18 || ^19",
     "react-dom": "^18 || ^19"
   },
