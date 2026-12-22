@@ -1,7 +1,7 @@
 {
   "name": "@fakhyy/retemp",
   "type": "module",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "license": "MIT",
   "description": "Type-safe email templates for React Email and Resend with automatic prop inference.",
   "types": "./dist/index.d.mts",
